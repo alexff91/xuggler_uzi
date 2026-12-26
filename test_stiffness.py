@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from demo import make_video
-from stiffness import StiffnessMap, process
+from stiffness import StiffnessMap, outline, process
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -13,6 +13,14 @@ def test_the_stiff_area_is_deformed_less(tmp_path, seed):
     inner[14:-14, 14:-14] = True
     assert count == 60
     assert relative[case.inclusion].mean() < 0.75 * relative[inner & ~case.inclusion].mean()
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_the_outline_covers_the_stiff_area(tmp_path, seed):
+    case = make_video(tmp_path / "in.mp4", seed=seed)
+    _, relative = process(tmp_path / "in.mp4", tmp_path / "out.mp4")
+    found = outline(relative)
+    assert 2 * (found & case.inclusion).sum() / (found.sum() + case.inclusion.sum()) > 0.5
 
 
 def test_no_map_without_pressing():

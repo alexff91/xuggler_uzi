@@ -14,7 +14,8 @@ import numpy as np
 STRAIN_WINDOW = 21   # rows used to fit one strain value
 MIN_STRAIN = 0.004   # below this the tissue is not pressed enough to say anything
 EDGE = 16            # pixels at the border of the region where strain is not reliable
-MEMORY = 0.9         # share of the previous map that is kept in the next one
+STIFF = 0.7           # areas with less than this share of the typical strain are outlined
+MEMORY = 0.98        # share of the earlier pairs that is kept when a new pair arrives
 
 
 def axial_strain(displacement):
@@ -34,24 +35,43 @@ def movement(first, second):
 
 
 class StiffnessMap:
-    """Collects strain over time. `update` returns the map, or None if it is too early."""
+    """Collects strain over time. `update` returns the map, or None if it is too early.
+
+    Every pair of frames gives a noisy strain image. Pressing and releasing give
+    opposite signs, and a strong press says more than a weak one. So the pairs are
+    combined by least squares: each strain image is multiplied by the typical strain
+    of its pair. Random errors have no fixed sign and cancel out.
+    """
 
     def __init__(self, gap=5):
-        self.gap = gap          # frames between the two images that are compared
+        self.gaps = (gap, 2 * gap)   # each frame is compared with two earlier frames
         self.recent = []
-        self.map = None
+        self.total = 0.0
+        self.weight = 0.0
 
     def update(self, grey):  # one grey image of the region, 8 bits
-        self.recent.append(grey)
-        if len(self.recent) <= self.gap:
+        for gap in self.gaps:
+            if len(self.recent) < gap:
+                continue
+            strain = axial_strain(movement(self.recent[-gap], grey))
+            typical = float(np.median(strain[EDGE:-EDGE, EDGE:-EDGE]))
+            self.total = MEMORY * self.total + typical * strain
+            self.weight = MEMORY * self.weight + typical ** 2
+        self.recent = (self.recent + [grey])[-self.gaps[-1]:]
+        if self.weight < MIN_STRAIN ** 2:
             return None
-        strain = np.abs(axial_strain(movement(self.recent.pop(0), grey)))
-        typical = float(np.median(strain))
-        if typical >= MIN_STRAIN:
-            # 1 means an ordinary area, 0 means an area that was not deformed at all.
-            relative = np.clip(strain / typical, 0, 2)
-            self.map = relative if self.map is None else MEMORY * self.map + (1 - MEMORY) * relative
-        return self.map
+        # 1 means an ordinary area, 0 means an area that was not deformed at all.
+        return self.total / self.weight
+
+
+def outline(relative):
+    """The largest area that is deformed clearly less than ordinary tissue, as a mask."""
+    inner = (slice(EDGE, -EDGE), slice(EDGE, -EDGE))
+    smooth = cv2.GaussianBlur(relative.astype(np.float32), (0, 0), 4)
+    mask = np.zeros(relative.shape, np.uint8)
+    mask[inner] = smooth[inner] < STIFF
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    return labels == 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA]) if count > 1 else mask > 0
 
 
 def draw(frame, roi, relative):
@@ -61,6 +81,8 @@ def draw(frame, roi, relative):
     colour = cv2.applyColorMap(stiff, cv2.COLORMAP_JET)
     area = frame[y + EDGE:y + h - EDGE, x + EDGE:x + w - EDGE]
     area[:] = cv2.addWeighted(area, 0.6, colour[EDGE:-EDGE, EDGE:-EDGE], 0.4, 0)
+    edges, _ = cv2.findContours(outline(relative).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    cv2.drawContours(frame[y:y + h, x:x + w], edges, -1, (0, 0, 0), 1)
     cv2.rectangle(frame, (x, y), (x + w - 1, y + h - 1), (255, 255, 255), 1)
     return frame
 
